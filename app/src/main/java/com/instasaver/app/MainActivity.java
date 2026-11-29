@@ -2,9 +2,17 @@ package com.instasaver.app;
 
 import android.annotation.SuppressLint;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.View;
 import android.webkit.CookieManager;
@@ -16,37 +24,56 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.NumberPicker;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class MainActivity extends AppCompatActivity {
 
+    private static final String PREFS_NAME = "instasaver_prefs";
+    private static final String KEY_FOLDER_URI = "folder_uri";
+
     private EditText etUrl;
-    private TextView tvStatus, tvVersion;
+    private TextView tvStatus, tvVersion, tvFolder;
     private WebView webView;
+    private ScrollView scrollContent;
     private LinearLayout layoutActions, layoutPhotoAudio;
-    private Button btnDownloadPhoto, btnDownloadVideo, btnDownloadWithAudio;
+    private ImageView ivPreview;
+    private Button btnDownloadPhoto, btnDownloadVideo, btnDownloadWithAudio, btnPreviewAudio;
     private NumberPicker npDuration;
 
     private String detectedPhotoUrl = null;
     private String detectedVideoUrl = null;
     private String detectedDashVideoUrl = null;
     private String detectedAudioUrl = null;
+    private String previewLoadedUrl = null;
+
     private boolean isWebExpanded = false;
+    private boolean isBusy = false;
+    private MediaPlayer mediaPlayer = null;
     private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private ActivityResultLauncher<Uri> folderPickerLauncher;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -65,9 +92,13 @@ public class MainActivity extends AppCompatActivity {
         etUrl = findViewById(R.id.etUrl);
         tvStatus = findViewById(R.id.tvStatus);
         tvVersion = findViewById(R.id.tvVersion);
+        tvFolder = findViewById(R.id.tvFolder);
         webView = findViewById(R.id.webView);
+        scrollContent = findViewById(R.id.scrollContent);
         layoutActions = findViewById(R.id.layoutActions);
         layoutPhotoAudio = findViewById(R.id.layoutPhotoAudio);
+        ivPreview = findViewById(R.id.ivPreview);
+        btnPreviewAudio = findViewById(R.id.btnPreviewAudio);
         btnDownloadPhoto = findViewById(R.id.btnDownloadPhoto);
         btnDownloadVideo = findViewById(R.id.btnDownloadVideo);
         btnDownloadWithAudio = findViewById(R.id.btnDownloadWithAudio);
@@ -75,10 +106,25 @@ public class MainActivity extends AppCompatActivity {
 
         tvVersion.setText("InstaSaver v" + BuildConfig.VERSION_NAME);
 
+        // 10 секунд по умолчанию
         npDuration.setMinValue(5);
         npDuration.setMaxValue(60);
-        npDuration.setValue(15);
+        npDuration.setValue(10);
 
+        folderPickerLauncher = registerForActivityResult(
+                new ActivityResultContracts.OpenDocumentTree(),
+                uri -> {
+                    if (uri != null) {
+                        int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                        getContentResolver().takePersistableUriPermission(uri, flags);
+                        saveFolderUri(uri.toString());
+                        updateFolderLabel();
+                        Toast.makeText(this, "Папка сохранена", Toast.LENGTH_SHORT).show();
+                    }
+                }
+        );
+
+        updateFolderLabel();
         setupWebView();
 
         findViewById(R.id.btnCheckUpdate).setOnClickListener(v ->
@@ -89,36 +135,65 @@ public class MainActivity extends AppCompatActivity {
 
         findViewById(R.id.btnToggleWeb).setOnClickListener(v -> toggleWebView());
 
+        findViewById(R.id.btnPickFolder).setOnClickListener(v ->
+                folderPickerLauncher.launch(null));
+
+        findViewById(R.id.btnOpenFolder).setOnClickListener(v -> openSaveFolder());
+
+        btnPreviewAudio.setOnClickListener(v -> toggleAudioPreview());
+
         btnDownloadPhoto.setOnClickListener(v -> {
             if (detectedPhotoUrl != null) {
+                isBusy = true;
                 tvStatus.setText("Сохранение фото...");
-                MediaMerger.downloadDirectToGallery(this, detectedPhotoUrl, false, msg ->
-                        runOnUiThread(() -> tvStatus.setText(msg)));
+                MediaMerger.downloadDirect(this, detectedPhotoUrl, false, getSavedFolderUri(), msg ->
+                        runOnUiThread(() -> {
+                            isBusy = false;
+                            tvStatus.setText(msg);
+                        }));
             }
         });
 
         btnDownloadVideo.setOnClickListener(v -> {
+            String folderUri = getSavedFolderUri();
             if (detectedVideoUrl != null) {
+                isBusy = true;
                 tvStatus.setText("Сохранение видео...");
-                MediaMerger.downloadDirectToGallery(this, detectedVideoUrl, true, msg ->
-                        runOnUiThread(() -> tvStatus.setText(msg)));
+                MediaMerger.downloadDirect(this, detectedVideoUrl, true, folderUri, msg ->
+                        runOnUiThread(() -> {
+                            isBusy = false;
+                            tvStatus.setText(msg);
+                        }));
             } else if (detectedDashVideoUrl != null && detectedAudioUrl != null) {
+                isBusy = true;
                 tvStatus.setText("Склейка видео + звук (DASH)...");
-                MediaMerger.mergeVideoAndAudio(this, detectedDashVideoUrl, detectedAudioUrl, msg ->
-                        runOnUiThread(() -> tvStatus.setText(msg)));
+                MediaMerger.mergeVideoAndAudio(this, detectedDashVideoUrl, detectedAudioUrl, folderUri, msg ->
+                        runOnUiThread(() -> {
+                            isBusy = false;
+                            tvStatus.setText(msg);
+                        }));
             } else if (detectedDashVideoUrl != null) {
+                isBusy = true;
                 tvStatus.setText("Сохранение видео...");
-                MediaMerger.downloadDirectToGallery(this, detectedDashVideoUrl, true, msg ->
-                        runOnUiThread(() -> tvStatus.setText(msg)));
+                MediaMerger.downloadDirect(this, detectedDashVideoUrl, true, folderUri, msg ->
+                        runOnUiThread(() -> {
+                            isBusy = false;
+                            tvStatus.setText(msg);
+                        }));
             }
         });
 
         btnDownloadWithAudio.setOnClickListener(v -> {
             if (detectedPhotoUrl != null && detectedAudioUrl != null) {
+                stopAudioPreview();
+                isBusy = true;
                 int durationSec = npDuration.getValue();
                 tvStatus.setText("Склейка фото + аудио (" + durationSec + " сек) через FFmpeg...");
-                MediaMerger.mergePhotoAndAudio(this, detectedPhotoUrl, detectedAudioUrl, durationSec, msg ->
-                        runOnUiThread(() -> tvStatus.setText(msg)));
+                MediaMerger.mergePhotoAndAudio(this, detectedPhotoUrl, detectedAudioUrl, durationSec, getSavedFolderUri(), msg ->
+                        runOnUiThread(() -> {
+                            isBusy = false;
+                            tvStatus.setText(msg);
+                        }));
             }
         });
 
@@ -126,22 +201,156 @@ public class MainActivity extends AppCompatActivity {
         AppUpdater.checkForUpdate(this, false);
     }
 
+    @Override
+    protected void onDestroy() {
+        stopAudioPreview();
+        super.onDestroy();
+    }
+
+    private void saveFolderUri(String uriStr) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit().putString(KEY_FOLDER_URI, uriStr).apply();
+    }
+
+    private String getSavedFolderUri() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        return prefs.getString(KEY_FOLDER_URI, null);
+    }
+
+    private void updateFolderLabel() {
+        String uriStr = getSavedFolderUri();
+        if (uriStr == null) {
+            tvFolder.setText("Папка: Галерея / InstaSaver");
+        } else {
+            try {
+                String decoded = URLDecoder.decode(uriStr, "UTF-8");
+                int idx = decoded.lastIndexOf(':');
+                String shortPath = idx >= 0 ? decoded.substring(idx + 1) : decoded;
+                tvFolder.setText("Папка: " + shortPath);
+            } catch (Exception e) {
+                tvFolder.setText("Папка: выбрана пользователем");
+            }
+        }
+    }
+
+    private void openSaveFolder() {
+        String uriStr = getSavedFolderUri();
+        if (uriStr != null) {
+            try {
+                Uri treeUri = Uri.parse(uriStr);
+                String docId = DocumentsContract.getTreeDocumentId(treeUri);
+                Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                Intent intent = new Intent(Intent.ACTION_VIEW);
+                intent.setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+                return;
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            Intent gallery = new Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+            startActivity(gallery);
+        } catch (Exception e) {
+            Toast.makeText(this, "Не удалось открыть папку", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void toggleAudioPreview() {
+        if (mediaPlayer != null) {
+            stopAudioPreview();
+            return;
+        }
+        if (detectedAudioUrl == null) return;
+        btnPreviewAudio.setText("⏳ Загрузка аудио...");
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                MediaPlayer mp = new MediaPlayer();
+                mp.setAudioAttributes(new AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .build());
+                mp.setDataSource(detectedAudioUrl);
+                mp.setOnPreparedListener(player -> {
+                    player.start();
+                    runOnUiThread(() -> btnPreviewAudio.setText("⏹ Остановить аудио"));
+                });
+                mp.setOnCompletionListener(player -> runOnUiThread(this::stopAudioPreview));
+                mp.setOnErrorListener((player, what, extra) -> {
+                    runOnUiThread(() -> {
+                        stopAudioPreview();
+                        Toast.makeText(this, "Не удалось воспроизвести аудио", Toast.LENGTH_SHORT).show();
+                    });
+                    return true;
+                });
+                mediaPlayer = mp;
+                mp.prepareAsync();
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    stopAudioPreview();
+                    Toast.makeText(this, "Ошибка аудио: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
+    private void stopAudioPreview() {
+        if (mediaPlayer != null) {
+            try {
+                if (mediaPlayer.isPlaying()) mediaPlayer.stop();
+                mediaPlayer.release();
+            } catch (Exception ignored) {
+            }
+            mediaPlayer = null;
+        }
+        btnPreviewAudio.setText("▶ Прослушать аудио");
+    }
+
+    private void loadPreviewImage(String url) {
+        if (url == null || url.equals(previewLoadedUrl)) return;
+        previewLoadedUrl = url;
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+                conn.connect();
+                try (InputStream in = conn.getInputStream()) {
+                    Bitmap bmp = BitmapFactory.decodeStream(in);
+                    if (bmp != null) {
+                        runOnUiThread(() -> {
+                            ivPreview.setImageBitmap(bmp);
+                            ivPreview.setVisibility(View.VISIBLE);
+                        });
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
     private void toggleWebView() {
         isWebExpanded = !isWebExpanded;
-        LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) webView.getLayoutParams();
+        LinearLayout.LayoutParams webParams = (LinearLayout.LayoutParams) webView.getLayoutParams();
+        LinearLayout.LayoutParams scrollParams = (LinearLayout.LayoutParams) scrollContent.getLayoutParams();
         if (isWebExpanded) {
-            params.height = 0;
-            params.weight = 1f;
+            scrollContent.setVisibility(View.GONE);
+            scrollParams.weight = 0f;
+            webParams.height = 0;
+            webParams.weight = 1f;
             webView.setAlpha(1f);
             if (webView.getUrl() == null) {
                 webView.loadUrl("https://www.instagram.com/");
             }
         } else {
-            params.height = 2;
-            params.weight = 0f;
+            scrollContent.setVisibility(View.VISIBLE);
+            scrollParams.weight = 1f;
+            webParams.height = 2;
+            webParams.weight = 0f;
             webView.setAlpha(0.01f);
         }
-        webView.setLayoutParams(params);
+        scrollContent.setLayoutParams(scrollParams);
+        webView.setLayoutParams(webParams);
     }
 
     @Override
@@ -174,7 +383,6 @@ public class MainActivity extends AppCompatActivity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        // Десктопный User-Agent: отключает редиректы в intent://applink.instagram.com
         settings.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
 
         CookieManager.getInstance().setAcceptCookie(true);
@@ -186,7 +394,6 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();
-                // Блокируем intent://, instagram:// и любые не-HTTP схемы
                 if (!url.startsWith("http://") && !url.startsWith("https://")) {
                     return true;
                 }
@@ -348,10 +555,16 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "Нужна ссылка на Instagram", Toast.LENGTH_SHORT).show();
             return;
         }
+        stopAudioPreview();
+        isBusy = false;
         detectedPhotoUrl = null;
         detectedVideoUrl = null;
         detectedDashVideoUrl = null;
         detectedAudioUrl = null;
+        previewLoadedUrl = null;
+        ivPreview.setImageDrawable(null);
+        ivPreview.setVisibility(View.GONE);
+        btnPreviewAudio.setVisibility(View.GONE);
         layoutActions.setVisibility(View.GONE);
         btnDownloadPhoto.setVisibility(View.GONE);
         btnDownloadVideo.setVisibility(View.GONE);
@@ -435,6 +648,7 @@ public class MainActivity extends AppCompatActivity {
 
             if (detectedPhotoUrl != null) {
                 btnDownloadPhoto.setVisibility(View.VISIBLE);
+                loadPreviewImage(detectedPhotoUrl);
                 status.append("Фото ");
             }
             if (detectedVideoUrl != null || detectedDashVideoUrl != null) {
@@ -442,13 +656,16 @@ public class MainActivity extends AppCompatActivity {
                 status.append("Видео ");
             }
             if (detectedAudioUrl != null) {
+                btnPreviewAudio.setVisibility(View.VISIBLE);
                 status.append("Аудио ");
             }
             if (detectedPhotoUrl != null && detectedAudioUrl != null) {
                 layoutPhotoAudio.setVisibility(View.VISIBLE);
             }
 
-            tvStatus.setText(status.toString());
+            if (!isBusy) {
+                tvStatus.setText(status.toString());
+            }
         });
     }
 }
