@@ -41,6 +41,8 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
+import com.google.android.material.switchmaterial.SwitchMaterial;
+
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -64,6 +66,7 @@ public class MainActivity extends AppCompatActivity {
     private ProgressBar pbAudioPreview;
     private Button btnDownloadPhoto, btnDownloadVideo, btnDownloadWithAudio, btnPreviewAudio;
     private NumberPicker npDuration;
+    private SwitchMaterial swPlayEnding;
 
     private String detectedPhotoUrl = null;
     private String detectedVideoUrl = null;
@@ -72,12 +75,20 @@ public class MainActivity extends AppCompatActivity {
     private int detectedAudioStartMs = 0;
     private String previewLoadedUrl = null;
 
+    private boolean isExactPostResolved = false;
+    private boolean exactPostHasVideo = false;
     private boolean isWebExpanded = false;
     private boolean isBusy = false;
+
     private MediaPlayer mediaPlayer = null;
     private int previewStartPosMs = 0;
     private int previewDurationMs = 10000;
+    private boolean isEndingPreviewMode = false;
+    private int endingFromSec = 0;
+    private int endingToSec = 0;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable endingPreviewDebounce = () -> playEndingSnippet(npDuration.getValue());
 
     private final Runnable previewTickRunnable = new Runnable() {
         @Override
@@ -95,7 +106,6 @@ public class MainActivity extends AppCompatActivity {
 
                 pbAudioPreview.setProgress(elapsedMs);
 
-                // Плавное затухание звука в последние 2 секунды, как в итоговом MP4
                 int remainingMs = previewDurationMs - elapsedMs;
                 int fadeMs = Math.min(2000, previewDurationMs);
                 if (remainingMs < fadeMs && fadeMs > 0) {
@@ -105,11 +115,15 @@ public class MainActivity extends AppCompatActivity {
                     mediaPlayer.setVolume(1f, 1f);
                 }
 
-                int elapsedSec = elapsedMs / 1000;
-                int totalSec = previewDurationMs / 1000;
-                btnPreviewAudio.setText("⏹ Стоп (" + elapsedSec + " / " + totalSec + " сек)");
+                if (isEndingPreviewMode) {
+                    btnPreviewAudio.setText("⏹ Концовка (" + endingFromSec + "–" + endingToSec + " сек)");
+                } else {
+                    int elapsedSec = elapsedMs / 1000;
+                    int totalSec = previewDurationMs / 1000;
+                    btnPreviewAudio.setText("⏹ Стоп (" + elapsedSec + " / " + totalSec + " сек)");
+                }
 
-                handler.postDelayed(this, 100);
+                handler.postDelayed(this, 80);
             } catch (Exception ignored) {
                 stopAudioPreview();
             }
@@ -147,6 +161,7 @@ public class MainActivity extends AppCompatActivity {
         btnDownloadVideo = findViewById(R.id.btnDownloadVideo);
         btnDownloadWithAudio = findViewById(R.id.btnDownloadWithAudio);
         npDuration = findViewById(R.id.npDuration);
+        swPlayEnding = findViewById(R.id.swPlayEnding);
 
         tvVersion.setText("InstaSaver v" + BuildConfig.VERSION_NAME);
 
@@ -156,11 +171,22 @@ public class MainActivity extends AppCompatActivity {
         npDuration.setFormatter(value -> value + " сек");
         npDuration.setOnValueChangedListener((picker, oldVal, newVal) -> {
             picker.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-            if (mediaPlayer != null) {
+            if (swPlayEnding.isChecked() && detectedAudioUrl != null) {
+                handler.removeCallbacks(endingPreviewDebounce);
+                handler.postDelayed(endingPreviewDebounce, 250);
+            } else if (mediaPlayer != null && !isEndingPreviewMode) {
                 previewDurationMs = newVal * 1000;
                 pbAudioPreview.setMax(previewDurationMs);
             } else {
                 updatePreviewButtonIdleText();
+            }
+        });
+
+        swPlayEnding.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (isChecked && detectedAudioUrl != null) {
+                playEndingSnippet(npDuration.getValue());
+            } else if (!isChecked && isEndingPreviewMode) {
+                stopAudioPreview();
             }
         });
 
@@ -323,8 +349,28 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         if (detectedAudioUrl == null) return;
-        previewDurationMs = npDuration.getValue() * 1000;
-        btnPreviewAudio.setText("⏳ Загрузка предпросмотра...");
+        playAudioSegment(0, npDuration.getValue() * 1000, false, 0, npDuration.getValue());
+    }
+
+    private void playEndingSnippet(int totalDurationSec) {
+        if (detectedAudioUrl == null) return;
+        int fromSec = Math.max(0, totalDurationSec - 2);
+        int snippetMs = (totalDurationSec - fromSec) * 1000;
+        playAudioSegment(fromSec * 1000, snippetMs, true, fromSec, totalDurationSec);
+    }
+
+    private void playAudioSegment(int offsetFromClipStartMs, int segmentDurationMs, boolean endingOnly, int fromSec, int toSec) {
+        stopAudioPreview();
+        isEndingPreviewMode = endingOnly;
+        endingFromSec = fromSec;
+        endingToSec = toSec;
+        previewDurationMs = segmentDurationMs;
+
+        btnPreviewAudio.setText(endingOnly
+                ? "⏳ Концовка (" + fromSec + "–" + toSec + " сек)..."
+                : "⏳ Загрузка предпросмотра...");
+
+        final String urlToPlay = detectedAudioUrl;
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
                 MediaPlayer mp = new MediaPlayer();
@@ -332,13 +378,17 @@ public class MainActivity extends AppCompatActivity {
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .build());
-                mp.setDataSource(detectedAudioUrl);
+                mp.setDataSource(urlToPlay);
                 mp.setOnPreparedListener(player -> {
-                    int startPos = (detectedAudioStartMs > 0 && detectedAudioStartMs < player.getDuration())
+                    int baseStart = (detectedAudioStartMs > 0 && detectedAudioStartMs < player.getDuration())
                             ? detectedAudioStartMs : 0;
-                    previewStartPosMs = startPos;
-                    if (startPos > 0) {
-                        player.seekTo(startPos);
+                    int targetStart = baseStart + offsetFromClipStartMs;
+                    if (targetStart >= player.getDuration()) {
+                        targetStart = Math.max(0, player.getDuration() - segmentDurationMs);
+                    }
+                    previewStartPosMs = targetStart;
+                    if (targetStart > 0) {
+                        player.seekTo(targetStart);
                     }
                     player.setVolume(1f, 1f);
                     player.start();
@@ -370,7 +420,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void stopAudioPreview() {
+        handler.removeCallbacks(endingPreviewDebounce);
         handler.removeCallbacks(previewTickRunnable);
+        isEndingPreviewMode = false;
         if (mediaPlayer != null) {
             try {
                 if (mediaPlayer.isPlaying()) mediaPlayer.stop();
@@ -504,37 +556,26 @@ public class MainActivity extends AppCompatActivity {
                 "  if (!u) return null;" +
                 "  return u.replace(/\\\\u0026/g, '&').replace(/\\\\\\//g, '/').replace(/&amp;/g, '&');" +
                 "}" +
-                "function scanText(txt) {" +
-                "  if (!txt) return;" +
-                "  var m;" +
-                "  var startMatch = /\\x22audio_asset_start_time_in_ms\\x22\\s*:\\s*(\\d+)/.exec(txt);" +
-                "  if (startMatch && parseInt(startMatch[1], 10) > 0) {" +
-                "    AndroidBridge.onAudioStartMs(parseInt(startMatch[1], 10));" +
-                "  } else {" +
-                "    var hlMatch = /\\x22highlight_start_times_in_ms\\x22\\s*:\\s*\\[\\s*(\\d+)/.exec(txt);" +
-                "    if (hlMatch && parseInt(hlMatch[1], 10) > 0) {" +
-                "      AndroidBridge.onAudioStartMs(parseInt(hlMatch[1], 10));" +
-                "    }" +
-                "  }" +
-                "  var audioRegs = [" +
-                "    /\\x22progressive_download_url\\x22\\s*:\\s*\\x22(https?:[^\\x22]+)\\x22/g," +
-                "    /\\x22fast_start_progressive_download_url\\x22\\s*:\\s*\\x22(https?:[^\\x22]+)\\x22/g," +
-                "    /\\x22audio_src\\x22\\s*:\\s*\\x22(https?:[^\\x22]+)\\x22/g" +
+                "function extractAudio(txt) {" +
+                "  if (!txt) return '';" +
+                "  var regs = [" +
+                "    /\\x22progressive_download_url\\x22\\s*:\\s*\\x22(https?:[^\\x22]+)\\x22/," +
+                "    /\\x22fast_start_progressive_download_url\\x22\\s*:\\s*\\x22(https?:[^\\x22]+)\\x22/," +
+                "    /\\x22audio_src\\x22\\s*:\\s*\\x22(https?:[^\\x22]+)\\x22/" +
                 "  ];" +
-                "  for (var i = 0; i < audioRegs.length; i++) {" +
-                "    while ((m = audioRegs[i].exec(txt)) !== null) {" +
-                "      AndroidBridge.onAudioFound(clean(m[1]));" +
-                "    }" +
+                "  for (var i = 0; i < regs.length; i++) {" +
+                "    var m = regs[i].exec(txt);" +
+                "    if (m && m[1]) return clean(m[1]);" +
                 "  }" +
-                "  var videoRegs = [" +
-                "    /\\x22video_versions\\x22\\s*:\\s*\\[[^\\]]*?\\x22url\\x22\\s*:\\s*\\x22(https?:[^\\x22]+)\\x22/g," +
-                "    /\\x22video_url\\x22\\s*:\\s*\\x22(https?:[^\\x22]+)\\x22/g" +
-                "  ];" +
-                "  for (var j = 0; j < videoRegs.length; j++) {" +
-                "    while ((m = videoRegs[j].exec(txt)) !== null) {" +
-                "      AndroidBridge.onVideoFound(clean(m[1]));" +
-                "    }" +
-                "  }" +
+                "  return '';" +
+                "}" +
+                "function extractStartMs(txt) {" +
+                "  if (!txt) return 0;" +
+                "  var m = /\\x22audio_asset_start_time_in_ms\\x22\\s*:\\s*(\\d+)/.exec(txt);" +
+                "  if (m && parseInt(m[1], 10) > 0) return parseInt(m[1], 10);" +
+                "  var h = /\\x22highlight_start_times_in_ms\\x22\\s*:\\s*\\[\\s*(\\d+)/.exec(txt);" +
+                "  if (h && parseInt(h[1], 10) > 0) return parseInt(h[1], 10);" +
+                "  return 0;" +
                 "}" +
                 "function shortcodeToId(code) {" +
                 "  try {" +
@@ -560,92 +601,58 @@ public class MainActivity extends AppCompatActivity {
                 "    fetch('/api/v1/media/' + mediaId + '/info/', { credentials: 'include', headers: headers })" +
                 "      .then(function(r) { return r.text(); })" +
                 "      .then(function(txt) {" +
-                "        scanText(txt);" +
                 "        try {" +
                 "          var obj = JSON.parse(txt);" +
                 "          var item = obj && obj.items && obj.items[0];" +
                 "          if (item) {" +
+                "            var photoUrl = '';" +
+                "            var videoUrl = '';" +
                 "            if (item.image_versions2 && item.image_versions2.candidates && item.image_versions2.candidates[0]) {" +
-                "              AndroidBridge.onPhotoFound(item.image_versions2.candidates[0].url);" +
+                "              photoUrl = item.image_versions2.candidates[0].url;" +
+                "            } else if (item.carousel_media && item.carousel_media[0] && item.carousel_media[0].image_versions2 && item.carousel_media[0].image_versions2.candidates && item.carousel_media[0].image_versions2.candidates[0]) {" +
+                "              photoUrl = item.carousel_media[0].image_versions2.candidates[0].url;" +
                 "            }" +
                 "            if (item.video_versions && item.video_versions[0]) {" +
-                "              AndroidBridge.onVideoFound(item.video_versions[0].url);" +
+                "              videoUrl = item.video_versions[0].url;" +
+                "            } else if (item.carousel_media && item.carousel_media[0] && item.carousel_media[0].video_versions && item.carousel_media[0].video_versions[0]) {" +
+                "              videoUrl = item.carousel_media[0].video_versions[0].url;" +
                 "            }" +
+                "            var hasVideo = videoUrl.length > 0;" +
+                "            var audioUrl = extractAudio(txt);" +
+                "            var startMs = extractStartMs(txt);" +
+                "            AndroidBridge.onExactPostResolved(hasVideo, photoUrl, videoUrl, audioUrl, startMs);" +
                 "          }" +
                 "        } catch(e) {}" +
                 "      }).catch(function(){});" +
                 "  }" +
-                "  fetch('/p/' + code + '/?__a=1&__d=dis', { credentials: 'include', headers: headers })" +
-                "    .then(function(r) { return r.text(); })" +
-                "    .then(scanText).catch(function(){});" +
-                "}" +
-                "if (!window.__instaHooked) {" +
-                "  window.__instaHooked = true;" +
-                "  var origFetch = window.fetch;" +
-                "  window.fetch = function() {" +
-                "    return origFetch.apply(this, arguments).then(function(res) {" +
-                "      try { res.clone().text().then(scanText); } catch(e) {}" +
-                "      return res;" +
-                "    });" +
-                "  };" +
-                "  var origOpen = XMLHttpRequest.prototype.open;" +
-                "  XMLHttpRequest.prototype.open = function() {" +
-                "    this.addEventListener('load', function() {" +
-                "      try { if (typeof this.responseText === 'string') scanText(this.responseText); } catch(e) {}" +
-                "    });" +
-                "    return origOpen.apply(this, arguments);" +
-                "  };" +
                 "}" +
                 "fetchPostApi();" +
-                "document.querySelectorAll('script').forEach(function(s) { scanText(s.textContent); });" +
-                "document.querySelectorAll('video').forEach(function(v) {" +
-                "  if (v.src && v.src.indexOf('http') === 0) AndroidBridge.onVideoFound(v.src);" +
-                "  v.querySelectorAll('source').forEach(function(src) {" +
-                "    if (src.src && src.src.indexOf('http') === 0) AndroidBridge.onVideoFound(src.src);" +
-                "  });" +
-                "});" +
-                "document.querySelectorAll('audio').forEach(function(a) {" +
-                "  if (a.src && a.src.indexOf('http') === 0) AndroidBridge.onAudioFound(a.src);" +
-                "});" +
                 "})();";
         webView.evaluateJavascript(js, null);
     }
 
     public class MediaJsBridge {
         @JavascriptInterface
-        public void onPhotoFound(String url) {
-            if (url != null && url.startsWith("http")) {
-                detectedPhotoUrl = url;
-                updateUiMediaFound();
-            }
-        }
+        public void onExactPostResolved(boolean hasVideo, String photoUrl, String videoUrl, String audioUrl, int startMs) {
+            isExactPostResolved = true;
+            exactPostHasVideo = hasVideo;
 
-        @JavascriptInterface
-        public void onAudioStartMs(int ms) {
-            if (ms > 0) {
-                detectedAudioStartMs = ms;
-                runOnUiThread(() -> {
-                    if (mediaPlayer == null) {
-                        updatePreviewButtonIdleText();
-                    }
-                });
+            if (photoUrl != null && photoUrl.startsWith("http")) {
+                detectedPhotoUrl = photoUrl;
             }
-        }
-
-        @JavascriptInterface
-        public void onAudioFound(String url) {
-            if (url != null && url.startsWith("http") && detectedAudioUrl == null) {
-                detectedAudioUrl = stripByteRange(url);
-                updateUiMediaFound();
+            if (hasVideo && videoUrl != null && videoUrl.startsWith("http")) {
+                detectedVideoUrl = stripByteRange(videoUrl);
+            } else if (!hasVideo) {
+                detectedVideoUrl = null;
+                detectedDashVideoUrl = null;
             }
-        }
-
-        @JavascriptInterface
-        public void onVideoFound(String url) {
-            if (url != null && url.startsWith("http") && detectedVideoUrl == null) {
-                detectedVideoUrl = stripByteRange(url);
-                updateUiMediaFound();
+            if (audioUrl != null && audioUrl.startsWith("http")) {
+                detectedAudioUrl = stripByteRange(audioUrl);
             }
+            if (startMs > 0) {
+                detectedAudioStartMs = startMs;
+            }
+            updateUiMediaFound();
         }
     }
 
@@ -656,6 +663,8 @@ public class MainActivity extends AppCompatActivity {
         }
         stopAudioPreview();
         isBusy = false;
+        isExactPostResolved = false;
+        exactPostHasVideo = false;
         detectedPhotoUrl = null;
         detectedVideoUrl = null;
         detectedDashVideoUrl = null;
@@ -726,6 +735,8 @@ public class MainActivity extends AppCompatActivity {
                     updateUiMediaFound();
                 }
             } else {
+                if (isExactPostResolved && !exactPostHasVideo) return;
+
                 boolean isDash = efg.contains("dash") || url.contains("bytestart=");
                 if (isDash) {
                     if (detectedDashVideoUrl == null) {
@@ -751,20 +762,31 @@ public class MainActivity extends AppCompatActivity {
                 btnDownloadPhoto.setVisibility(View.VISIBLE);
                 loadPreviewImage(detectedPhotoUrl);
                 status.append("Фото ");
+            } else {
+                btnDownloadPhoto.setVisibility(View.GONE);
             }
+
             if (detectedVideoUrl != null || detectedDashVideoUrl != null) {
                 btnDownloadVideo.setVisibility(View.VISIBLE);
                 status.append("Видео ");
+            } else {
+                btnDownloadVideo.setVisibility(View.GONE);
             }
+
             if (detectedAudioUrl != null) {
                 btnPreviewAudio.setVisibility(View.VISIBLE);
                 if (mediaPlayer == null) {
                     updatePreviewButtonIdleText();
                 }
                 status.append("Аудио ");
+            } else {
+                btnPreviewAudio.setVisibility(View.GONE);
             }
+
             if (detectedPhotoUrl != null && detectedAudioUrl != null) {
                 layoutPhotoAudio.setVisibility(View.VISIBLE);
+            } else {
+                layoutPhotoAudio.setVisibility(View.GONE);
             }
 
             if (!isBusy) {
