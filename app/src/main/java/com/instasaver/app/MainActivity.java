@@ -7,7 +7,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
 import android.view.View;
-import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
@@ -55,7 +54,6 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        // Защита от наезда на системный статус-бар (Android 15+)
         View rootLayout = findViewById(R.id.rootLayout);
         final int pad = (int) (16 * getResources().getDisplayMetrics().density);
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout, (v, windowInsets) -> {
@@ -196,7 +194,15 @@ public class MainActivity extends AppCompatActivity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (url != null && url.contains("instagram.com")) {
-                    private void injectMediaExtractor() {
+                    injectMediaExtractor();
+                    handler.postDelayed(() -> injectMediaExtractor(), 1500);
+                    handler.postDelayed(() -> injectMediaExtractor(), 3500);
+                }
+            }
+        });
+    }
+
+    private void injectMediaExtractor() {
         String js = "(function() {" +
                 "function clean(u) {" +
                 "  if (!u) return null;" +
@@ -218,72 +224,6 @@ public class MainActivity extends AppCompatActivity {
                 "  var videoRegs = [" +
                 "    /\\x22video_versions\\x22\\s*:\\s*\\[[^\\]]*?\\x22url\\x22\\s*:\\s*\\x22(https?:[^\\x22]+)\\x22/g," +
                 "    /\\x22video_url\\x22\\s*:\\s*\\x22(https?:[^\\x22]+)\\x22/g" +
-                "  ];" +
-                "  for (var j = 0; j < videoRegs.length; j++) {" +
-                "    while ((m = videoRegs[j].exec(txt)) !== null) {" +
-                "      AndroidBridge.onVideoFound(clean(m[1]));" +
-                "    }" +
-                "  }" +
-                "}" +
-                "if (!window.__instaHooked) {" +
-                "  window.__instaHooked = true;" +
-                "  var origFetch = window.fetch;" +
-                "  window.fetch = function() {" +
-                "    return origFetch.apply(this, arguments).then(function(res) {" +
-                "      try { res.clone().text().then(scanText); } catch(e) {}" +
-                "      return res;" +
-                "    });" +
-                "  };" +
-                "  var origOpen = XMLHttpRequest.prototype.open;" +
-                "  XMLHttpRequest.prototype.open = function() {" +
-                "    this.addEventListener('load', function() {" +
-                "      try { if (typeof this.responseText === 'string') scanText(this.responseText); } catch(e) {}" +
-                "    });" +
-                "    return origOpen.apply(this, arguments);" +
-                "  };" +
-                "}" +
-                "document.querySelectorAll('script').forEach(function(s) { scanText(s.textContent); });" +
-                "document.querySelectorAll('video').forEach(function(v) {" +
-                "  if (v.src && v.src.indexOf('http') === 0) AndroidBridge.onVideoFound(v.src);" +
-                "  v.querySelectorAll('source').forEach(function(src) {" +
-                "    if (src.src && src.src.indexOf('http') === 0) AndroidBridge.onVideoFound(src.src);" +
-                "  });" +
-                "});" +
-                "document.querySelectorAll('audio').forEach(function(a) {" +
-                "  if (a.src && a.src.indexOf('http') === 0) AndroidBridge.onAudioFound(a.src);" +
-                "});" +
-                "})();";
-        webView.evaluateJavascript(js, null);
-    };
-                    handler.postDelayed(() -> injectMediaExtractor(), 1500);
-                    handler.postDelayed(() -> injectMediaExtractor(), 3500);
-                }
-            }
-        });
-    }
-
-    private void injectMediaExtractor() {
-        String js = "(function() {" +
-                "function clean(u) {" +
-                "  if (!u) return null;" +
-                "  return u.replace(/\\\\u0026/g, '&').replace(/\\\\\\//g, '/').replace(/&amp;/g, '&');" +
-                "}" +
-                "function scanText(txt) {" +
-                "  if (!txt) return;" +
-                "  var m;" +
-                "  var audioRegs = [" +
-                "    /"progressive_download_url"\\s*:\\s*"(https?:[^"]+)"/g," +
-                "    /"fast_start_progressive_download_url"\\s*:\\s*"(https?:[^"]+)"/g," +
-                "    /"audio_src"\\s*:\\s*"(https?:[^"]+)"/g" +
-                "  ];" +
-                "  for (var i = 0; i < audioRegs.length; i++) {" +
-                "    while ((m = audioRegs[i].exec(txt)) !== null) {" +
-                "      AndroidBridge.onAudioFound(clean(m[1]));" +
-                "    }" +
-                "  }" +
-                "  var videoRegs = [" +
-                "    /"video_versions"\\s*:\\s*\\[[^\\]]*?"url"\\s*:\\s*"(https?:[^"]+)"/g," +
-                "    /"video_url"\\s*:\\s*"(https?:[^"]+)"/g" +
                 "  ];" +
                 "  for (var j = 0; j < videoRegs.length; j++) {" +
                 "    while ((m = videoRegs[j].exec(txt)) !== null) {" +
@@ -382,7 +322,6 @@ public class MainActivity extends AppCompatActivity {
     private void inspectNetworkUrl(String url) {
         if (!url.contains("cdninstagram.com") && !url.contains("fbcdn.net")) return;
 
-        // Фото в высоком разрешении
         if ((url.contains(".jpg") || url.contains(".webp"))
                 && !url.contains("s150x150")
                 && !url.contains("s320x320")
@@ -394,7 +333,6 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        // Проверка видео и аудио потоков (включая DASH через efg)
         if (url.contains(".mp4") || url.contains(".m4a")) {
             String efg = decodeEfg(url);
             String cleanUrl = stripByteRange(url);
