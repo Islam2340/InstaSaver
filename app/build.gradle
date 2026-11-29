@@ -1,0 +1,43 @@
+plugins {
+    id 'com.android.application'
+}
+
+def appVersionCode = project.hasProperty('appVersionCode') ? project.property('appVersionCode').toInteger() : 1
+def appVersionName = project.hasProperty('appVersionName') ? project.property('appVersionName').toString() : "1.0.1"
+def githubRepo = project.hasProperty('githubRepo') ? project.property('githubRepo').toString() : ""
+
+android {
+    namespace 'com.instasaver.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.instasaver.app"
+        minSdk 26
+        targetSdk 35
+        versionCode appVersionCode
+        versionName appVersionName
+
+        buildConfigField "String", "GITHUB_REPO", "\"${githubRepo}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'dev.ffmpegkit-maintained:ffmpeg-kit-full-gpl:8.1.7'
+}
