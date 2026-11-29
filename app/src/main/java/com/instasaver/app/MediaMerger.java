@@ -5,6 +5,7 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.webkit.CookieManager;
 
 import com.arthenica.ffmpegkit.FFmpegKit;
 import com.arthenica.ffmpegkit.ReturnCode;
@@ -33,6 +34,41 @@ public class MediaMerger {
                 callback.onResult(isVideo ? "Видео сохранено в Галерею!" : "Фото сохранено в Галерею!");
             } catch (Exception e) {
                 callback.onResult("Ошибка загрузки: " + e.getMessage());
+            }
+        });
+    }
+
+    public static void mergeVideoAndAudio(Context context, String videoUrl, String audioUrl, Callback callback) {
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                File vidFile = new File(context.getCacheDir(), "input_vid.mp4");
+                File audFile = new File(context.getCacheDir(), "input_aud.m4a");
+                File outFile = new File(context.getCacheDir(), "output_video_muxed.mp4");
+
+                downloadFile(videoUrl, vidFile);
+                downloadFile(audioUrl, audFile);
+
+                String cmd = String.format(
+                        "-y -i \"%s\" -i \"%s\" -c copy -shortest \"%s\"",
+                        vidFile.getAbsolutePath(),
+                        audFile.getAbsolutePath(),
+                        outFile.getAbsolutePath()
+                );
+
+                FFmpegKit.executeAsync(cmd, session -> {
+                    if (ReturnCode.isSuccess(session.getReturnCode())) {
+                        try {
+                            saveToGallery(context, outFile, true);
+                            callback.onResult("Видео со звуком сохранено в Галерею!");
+                        } catch (Exception e) {
+                            callback.onResult("Ошибка сохранения: " + e.getMessage());
+                        }
+                    } else {
+                        callback.onResult("Ошибка склейки видео: " + session.getFailStackTrace());
+                    }
+                });
+            } catch (Exception e) {
+                callback.onResult("Ошибка: " + e.getMessage());
             }
         });
     }
@@ -83,7 +119,12 @@ public class MediaMerger {
 
     private static void downloadFile(String urlStr, File dest) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36");
+        String cookies = CookieManager.getInstance().getCookie(urlStr);
+        if (cookies != null) {
+            conn.setRequestProperty("Cookie", cookies);
+        }
         conn.connect();
         try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(dest)) {
             byte[] buf = new byte[8192];
