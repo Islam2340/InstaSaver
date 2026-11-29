@@ -25,6 +25,17 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Ensure Persistent Keystore
+        run: |
+          if [ ! -f app/release.keystore ]; then
+            keytool -genkey -v -keystore app/release.keystore -alias instasaver -keyalg RSA -keysize 2048 -validity 10000 -storepass instasaver123 -keypass instasaver123 -dname "CN=InstaSaver, OU=App, O=InstaSaver, L=City, S=State, C=RU"
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add app/release.keystore
+            git commit -m "Add persistent signing keystore"
+            git push
+          fi
+
       - name: Build Debug APK with Auto Version
         run: |
           VERSION_CODE=${{ github.run_number }}
