@@ -12,6 +12,7 @@ import android.provider.MediaStore;
 import android.webkit.CookieManager;
 
 import com.arthenica.ffmpegkit.FFmpegKit;
+import com.arthenica.ffmpegkit.FFmpegSession;
 import com.arthenica.ffmpegkit.ReturnCode;
 
 import java.io.File;
@@ -36,16 +37,15 @@ public class MediaMerger {
                 File tempFile = new File(context.getCacheDir(), isVideo ? "temp_vid.mp4" : "temp_img.jpg");
                 downloadFile(fileUrl, tempFile);
                 if (!isVideo) {
-                    // Перекодируем в чистый JPEG на случай, если Instagram отдал WebP
                     File cleanJpg = new File(context.getCacheDir(), "clean_img.jpg");
                     if (convertToCleanJpeg(tempFile, cleanJpg)) {
                         tempFile = cleanJpg;
                     }
                 }
-                saveOutputFile(context, tempFile, isVideo, customFolderUri);
-                callback.onResult(isVideo ? "Видео сохранено!" : "Фото сохранено!");
-            } catch (Exception e) {
-                callback.onResult("Ошибка загрузки: " + e.getMessage());
+                String savedName = saveOutputFile(context, tempFile, isVideo, customFolderUri);
+                callback.onResult("Сохранено: " + savedName);
+            } catch (Throwable e) {
+                callback.onResult("Ошибка загрузки: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             }
         });
     }
@@ -69,25 +69,20 @@ public class MediaMerger {
                         outFile.getAbsolutePath()
                 );
 
-                FFmpegKit.executeAsync(cmd, session -> {
-                    if (ReturnCode.isSuccess(session.getReturnCode()) && outFile.exists() && outFile.length() > 0) {
-                        try {
-                            saveOutputFile(context, outFile, true, customFolderUri);
-                            callback.onResult("Видео со звуком сохранено!");
-                        } catch (Exception e) {
-                            callback.onResult("Ошибка сохранения: " + e.getMessage());
-                        }
-                    } else {
-                        callback.onResult("Ошибка склейки видео: " + getShortError(session.getOutput()));
-                    }
-                });
-            } catch (Exception e) {
-                callback.onResult("Ошибка: " + e.getMessage());
+                FFmpegSession session = FFmpegKit.execute(cmd);
+                if (ReturnCode.isSuccess(session.getReturnCode()) && outFile.exists() && outFile.length() > 0) {
+                    String savedName = saveOutputFile(context, outFile, true, customFolderUri);
+                    callback.onResult("Видео сохранено: " + savedName);
+                } else {
+                    callback.onResult("Ошибка склейки видео: " + getShortError(session.getOutput()));
+                }
+            } catch (Throwable e) {
+                callback.onResult("Ошибка: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             }
         });
     }
 
-    public static void mergePhotoAndAudio(Context context, String photoUrl, String audioUrl, int durationSec, String customFolderUri, Callback callback) {
+    public static void mergePhotoAndAudio(Context context, String photoUrl, String audioUrl, int startMs, int durationSec, String customFolderUri, Callback callback) {
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
                 File rawImg = new File(context.getCacheDir(), "raw_img.bin");
@@ -104,16 +99,18 @@ public class MediaMerger {
                     return;
                 }
 
+                double startSec = Math.max(0, startMs) / 1000.0;
                 int fadeDuration = Math.min(2, durationSec);
                 int fadeStart = Math.max(0, durationSec - fadeDuration);
 
-                String cmd = String.format(
+                // Основная команда (H.264)
+                String cmdH264 = String.format(
                         Locale.US,
-                        "-y -loop 1 -framerate 2 -i \"%s\" -i \"%s\" " +
-                        "-c:v libx264 -tune stillimage -r 25 -pix_fmt yuv420p " +
-                        "-c:a aac -b:a 192k -t %d " +
-                        "-af \"afade=t=out:st=%d:d=%d\" -movflags +faststart -shortest \"%s\"",
+                        "-y -loop 1 -framerate 2 -i \"%s\" -ss %.3f -i \"%s\" " +
+                        "-map 0:v:0 -map 1:a:0 -c:v libx264 -tune stillimage -r 25 -pix_fmt yuv420p " +
+                        "-c:a aac -b:a 192k -t %d -af \"afade=t=out:st=%d:d=%d\" -movflags +faststart \"%s\"",
                         jpgImg.getAbsolutePath(),
+                        startSec,
                         audFile.getAbsolutePath(),
                         durationSec,
                         fadeStart,
@@ -121,20 +118,35 @@ public class MediaMerger {
                         outFile.getAbsolutePath()
                 );
 
-                FFmpegKit.executeAsync(cmd, session -> {
-                    if (ReturnCode.isSuccess(session.getReturnCode()) && outFile.exists() && outFile.length() > 0) {
-                        try {
-                            saveOutputFile(context, outFile, true, customFolderUri);
-                            callback.onResult("Готово! Фото с аудио (" + durationSec + " сек) сохранено.");
-                        } catch (Exception e) {
-                            callback.onResult("Ошибка сохранения: " + e.getMessage());
-                        }
-                    } else {
-                        callback.onResult("Ошибка FFmpeg: " + getShortError(session.getOutput()));
-                    }
-                });
-            } catch (Exception e) {
-                callback.onResult("Ошибка: " + e.getMessage());
+                FFmpegSession session = FFmpegKit.execute(cmdH264);
+
+                // Запасной вариант (MPEG4), если libx264 не сработал
+                if (!ReturnCode.isSuccess(session.getReturnCode()) || !outFile.exists() || outFile.length() == 0) {
+                    if (outFile.exists()) outFile.delete();
+                    String cmdMpeg4 = String.format(
+                            Locale.US,
+                            "-y -loop 1 -framerate 2 -i \"%s\" -ss %.3f -i \"%s\" " +
+                            "-map 0:v:0 -map 1:a:0 -c:v mpeg4 -q:v 3 -r 25 -pix_fmt yuv420p " +
+                            "-c:a aac -b:a 192k -t %d -af \"afade=t=out:st=%d:d=%d\" -movflags +faststart \"%s\"",
+                            jpgImg.getAbsolutePath(),
+                            startSec,
+                            audFile.getAbsolutePath(),
+                            durationSec,
+                            fadeStart,
+                            fadeDuration,
+                            outFile.getAbsolutePath()
+                    );
+                    session = FFmpegKit.execute(cmdMpeg4);
+                }
+
+                if (ReturnCode.isSuccess(session.getReturnCode()) && outFile.exists() && outFile.length() > 0) {
+                    String savedName = saveOutputFile(context, outFile, true, customFolderUri);
+                    callback.onResult("Сохранено (" + durationSec + " сек): " + savedName);
+                } else {
+                    callback.onResult("Ошибка FFmpeg: " + getShortError(session.getOutput()));
+                }
+            } catch (Throwable e) {
+                callback.onResult("Ошибка: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             }
         });
     }
@@ -192,7 +204,7 @@ public class MediaMerger {
         }
     }
 
-    private static void saveOutputFile(Context context, File file, boolean isVideo, String customFolderUri) throws Exception {
+    private static String saveOutputFile(Context context, File file, boolean isVideo, String customFolderUri) throws Exception {
         String fileName = "IG_" + System.currentTimeMillis() + (isVideo ? ".mp4" : ".jpg");
         String mimeType = isVideo ? "video/mp4" : "image/jpeg";
 
@@ -206,12 +218,12 @@ public class MediaMerger {
                     mimeType,
                     fileName
             );
-            if (createdUri == null) throw new Exception("Не удалось создать файл в выбранной папке");
+            if (createdUri == null) throw new Exception("Нет доступа к выбранной папке");
             try (InputStream in = new FileInputStream(file);
                  OutputStream out = context.getContentResolver().openOutputStream(createdUri)) {
                 copyStream(in, out);
             }
-            return;
+            return fileName;
         }
 
         ContentValues values = new ContentValues();
@@ -242,6 +254,7 @@ public class MediaMerger {
             done.put(MediaStore.MediaColumns.IS_PENDING, 0);
             context.getContentResolver().update(uri, done, null, null);
         }
+        return fileName;
     }
 
     private static void copyStream(InputStream in, OutputStream out) throws Exception {
