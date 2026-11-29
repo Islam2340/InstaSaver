@@ -60,69 +60,129 @@
             android:text="Вход / Web" />
     </LinearLayout>
 
+    <!-- Блок выбора и открытия папки -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginTop="6dp">
+
+        <Button
+            android:id="@+id/btnPickFolder"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="wrap_content"
+            android:text="Выбрать папку"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btnOpenFolder"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:text="Открыть папку"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvFolder"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="Папка: Галерея / InstaSaver"
+        android:textSize="12sp"
+        android:alpha="0.7" />
+
     <TextView
         android:id="@+id/tvStatus"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="8dp"
         android:text="Ожидание ссылки..."
         android:textSize="14sp" />
 
-    <LinearLayout
-        android:id="@+id/layoutActions"
+    <ScrollView
+        android:id="@+id/scrollContent"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:layout_marginTop="12dp"
-        android:visibility="gone">
-
-        <Button
-            android:id="@+id/btnDownloadPhoto"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Скачать фото"
-            android:visibility="gone" />
-
-        <Button
-            android:id="@+id/btnDownloadVideo"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="Скачать видео"
-            android:visibility="gone" />
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginTop="8dp">
 
         <LinearLayout
-            android:id="@+id/layoutPhotoAudio"
+            android:id="@+id/layoutActions"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:layout_marginTop="12dp"
             android:visibility="gone">
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Длительность видео с аудио (сек):"
-                android:textStyle="bold" />
-
-            <NumberPicker
-                android:id="@+id/npDuration"
+            <!-- Предпросмотр фото -->
+            <ImageView
+                android:id="@+id/ivPreview"
                 android:layout_width="match_parent"
-                android:layout_height="120dp" />
+                android:layout_height="220dp"
+                android:scaleType="fitCenter"
+                android:layout_marginBottom="8dp"
+                android:visibility="gone" />
+
+            <!-- Предпросмотр аудио -->
+            <Button
+                android:id="@+id/btnPreviewAudio"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:text="▶ Прослушать аудио"
+                android:visibility="gone" />
 
             <Button
-                android:id="@+id/btnDownloadWithAudio"
+                android:id="@+id/btnDownloadPhoto"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Скачать фото с аудио (MP4)" />
-        </LinearLayout>
-    </LinearLayout>
+                android:text="Скачать фото"
+                android:visibility="gone" />
 
-    <!-- WebView всегда активен (не GONE), чтобы Instagram прогружал видео и аудио -->
+            <Button
+                android:id="@+id/btnDownloadVideo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Скачать видео"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:id="@+id/layoutPhotoAudio"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:layout_marginTop="12dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Длительность видео с аудио (сек):"
+                    android:textStyle="bold" />
+
+                <NumberPicker
+                    android:id="@+id/npDuration"
+                    android:layout_width="match_parent"
+                    android:layout_height="120dp" />
+
+                <Button
+                    android:id="@+id/btnDownloadWithAudio"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Скачать фото с аудио (MP4)" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+
     <WebView
         android:id="@+id/webView"
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:layout_marginTop="12dp"
         android:alpha="0.01" />
 </LinearLayout>
