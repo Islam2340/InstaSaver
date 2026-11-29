@@ -14,6 +14,7 @@ import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -27,6 +28,7 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.NumberPicker;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -59,6 +61,7 @@ public class MainActivity extends AppCompatActivity {
     private ScrollView scrollContent;
     private LinearLayout layoutActions, layoutPhotoAudio;
     private ImageView ivPreview;
+    private ProgressBar pbAudioPreview;
     private Button btnDownloadPhoto, btnDownloadVideo, btnDownloadWithAudio, btnPreviewAudio;
     private NumberPicker npDuration;
 
@@ -72,7 +75,46 @@ public class MainActivity extends AppCompatActivity {
     private boolean isWebExpanded = false;
     private boolean isBusy = false;
     private MediaPlayer mediaPlayer = null;
+    private int previewStartPosMs = 0;
+    private int previewDurationMs = 10000;
     private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private final Runnable previewTickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (mediaPlayer == null) return;
+            try {
+                if (!mediaPlayer.isPlaying()) return;
+                int currentPos = mediaPlayer.getCurrentPosition();
+                int elapsedMs = Math.max(0, currentPos - previewStartPosMs);
+
+                if (elapsedMs >= previewDurationMs) {
+                    stopAudioPreview();
+                    return;
+                }
+
+                pbAudioPreview.setProgress(elapsedMs);
+
+                // Плавное затухание звука в последние 2 секунды, как в итоговом MP4
+                int remainingMs = previewDurationMs - elapsedMs;
+                int fadeMs = Math.min(2000, previewDurationMs);
+                if (remainingMs < fadeMs && fadeMs > 0) {
+                    float vol = Math.max(0f, remainingMs / (float) fadeMs);
+                    mediaPlayer.setVolume(vol, vol);
+                } else {
+                    mediaPlayer.setVolume(1f, 1f);
+                }
+
+                int elapsedSec = elapsedMs / 1000;
+                int totalSec = previewDurationMs / 1000;
+                btnPreviewAudio.setText("⏹ Стоп (" + elapsedSec + " / " + totalSec + " сек)");
+
+                handler.postDelayed(this, 100);
+            } catch (Exception ignored) {
+                stopAudioPreview();
+            }
+        }
+    };
 
     private ActivityResultLauncher<Uri> folderPickerLauncher;
 
@@ -99,6 +141,7 @@ public class MainActivity extends AppCompatActivity {
         layoutActions = findViewById(R.id.layoutActions);
         layoutPhotoAudio = findViewById(R.id.layoutPhotoAudio);
         ivPreview = findViewById(R.id.ivPreview);
+        pbAudioPreview = findViewById(R.id.pbAudioPreview);
         btnPreviewAudio = findViewById(R.id.btnPreviewAudio);
         btnDownloadPhoto = findViewById(R.id.btnDownloadPhoto);
         btnDownloadVideo = findViewById(R.id.btnDownloadVideo);
@@ -110,6 +153,16 @@ public class MainActivity extends AppCompatActivity {
         npDuration.setMinValue(5);
         npDuration.setMaxValue(60);
         npDuration.setValue(10);
+        npDuration.setFormatter(value -> value + " сек");
+        npDuration.setOnValueChangedListener((picker, oldVal, newVal) -> {
+            picker.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (mediaPlayer != null) {
+                previewDurationMs = newVal * 1000;
+                pbAudioPreview.setMax(previewDurationMs);
+            } else {
+                updatePreviewButtonIdleText();
+            }
+        });
 
         folderPickerLauncher = registerForActivityResult(
                 new ActivityResultContracts.OpenDocumentTree(),
@@ -199,6 +252,16 @@ public class MainActivity extends AppCompatActivity {
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
     }
 
+    private void updatePreviewButtonIdleText() {
+        int durSec = npDuration.getValue();
+        int startSec = detectedAudioStartMs / 1000;
+        if (startSec > 0) {
+            btnPreviewAudio.setText("▶ Предпросмотр (" + durSec + " сек, старт с " + startSec + "с)");
+        } else {
+            btnPreviewAudio.setText("▶ Предпросмотр (" + durSec + " сек)");
+        }
+    }
+
     @Override
     protected void onDestroy() {
         stopAudioPreview();
@@ -260,7 +323,8 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         if (detectedAudioUrl == null) return;
-        btnPreviewAudio.setText("⏳ Загрузка аудио...");
+        previewDurationMs = npDuration.getValue() * 1000;
+        btnPreviewAudio.setText("⏳ Загрузка предпросмотра...");
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
                 MediaPlayer mp = new MediaPlayer();
@@ -270,13 +334,21 @@ public class MainActivity extends AppCompatActivity {
                         .build());
                 mp.setDataSource(detectedAudioUrl);
                 mp.setOnPreparedListener(player -> {
-                    if (detectedAudioStartMs > 0 && detectedAudioStartMs < player.getDuration()) {
-                        player.seekTo(detectedAudioStartMs);
+                    int startPos = (detectedAudioStartMs > 0 && detectedAudioStartMs < player.getDuration())
+                            ? detectedAudioStartMs : 0;
+                    previewStartPosMs = startPos;
+                    if (startPos > 0) {
+                        player.seekTo(startPos);
                     }
+                    player.setVolume(1f, 1f);
                     player.start();
-                    int startSec = detectedAudioStartMs / 1000;
-                    runOnUiThread(() -> btnPreviewAudio.setText(
-                            startSec > 0 ? "⏹ Стоп (с " + startSec + " сек)" : "⏹ Остановить аудио"));
+                    runOnUiThread(() -> {
+                        pbAudioPreview.setMax(previewDurationMs);
+                        pbAudioPreview.setProgress(0);
+                        pbAudioPreview.setVisibility(View.VISIBLE);
+                        handler.removeCallbacks(previewTickRunnable);
+                        handler.post(previewTickRunnable);
+                    });
                 });
                 mp.setOnCompletionListener(player -> runOnUiThread(this::stopAudioPreview));
                 mp.setOnErrorListener((player, what, extra) -> {
@@ -298,6 +370,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void stopAudioPreview() {
+        handler.removeCallbacks(previewTickRunnable);
         if (mediaPlayer != null) {
             try {
                 if (mediaPlayer.isPlaying()) mediaPlayer.stop();
@@ -306,8 +379,9 @@ public class MainActivity extends AppCompatActivity {
             }
             mediaPlayer = null;
         }
-        int startSec = detectedAudioStartMs / 1000;
-        btnPreviewAudio.setText(startSec > 0 ? "▶ Прослушать аудио (с " + startSec + " сек)" : "▶ Прослушать аудио");
+        pbAudioPreview.setProgress(0);
+        pbAudioPreview.setVisibility(View.GONE);
+        updatePreviewButtonIdleText();
     }
 
     private void loadPreviewImage(String url) {
@@ -552,7 +626,7 @@ public class MainActivity extends AppCompatActivity {
                 detectedAudioStartMs = ms;
                 runOnUiThread(() -> {
                     if (mediaPlayer == null) {
-                        btnPreviewAudio.setText("▶ Прослушать аудио (с " + (ms / 1000) + " сек)");
+                        updatePreviewButtonIdleText();
                     }
                 });
             }
@@ -590,6 +664,7 @@ public class MainActivity extends AppCompatActivity {
         previewLoadedUrl = null;
         ivPreview.setImageDrawable(null);
         ivPreview.setVisibility(View.GONE);
+        pbAudioPreview.setVisibility(View.GONE);
         btnPreviewAudio.setVisibility(View.GONE);
         layoutActions.setVisibility(View.GONE);
         btnDownloadPhoto.setVisibility(View.GONE);
@@ -683,6 +758,9 @@ public class MainActivity extends AppCompatActivity {
             }
             if (detectedAudioUrl != null) {
                 btnPreviewAudio.setVisibility(View.VISIBLE);
+                if (mediaPlayer == null) {
+                    updatePreviewButtonIdleText();
+                }
                 status.append("Аудио ");
             }
             if (detectedPhotoUrl != null && detectedAudioUrl != null) {
