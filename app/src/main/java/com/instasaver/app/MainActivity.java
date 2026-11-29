@@ -66,6 +66,7 @@ public class MainActivity extends AppCompatActivity {
     private String detectedVideoUrl = null;
     private String detectedDashVideoUrl = null;
     private String detectedAudioUrl = null;
+    private int detectedAudioStartMs = 0;
     private String previewLoadedUrl = null;
 
     private boolean isWebExpanded = false;
@@ -106,7 +107,6 @@ public class MainActivity extends AppCompatActivity {
 
         tvVersion.setText("InstaSaver v" + BuildConfig.VERSION_NAME);
 
-        // 10 секунд по умолчанию
         npDuration.setMinValue(5);
         npDuration.setMaxValue(60);
         npDuration.setValue(10);
@@ -147,10 +147,7 @@ public class MainActivity extends AppCompatActivity {
                 isBusy = true;
                 tvStatus.setText("Сохранение фото...");
                 MediaMerger.downloadDirect(this, detectedPhotoUrl, false, getSavedFolderUri(), msg ->
-                        runOnUiThread(() -> {
-                            isBusy = false;
-                            tvStatus.setText(msg);
-                        }));
+                        runOnUiThread(() -> showFinishStatus(msg)));
             }
         });
 
@@ -160,26 +157,17 @@ public class MainActivity extends AppCompatActivity {
                 isBusy = true;
                 tvStatus.setText("Сохранение видео...");
                 MediaMerger.downloadDirect(this, detectedVideoUrl, true, folderUri, msg ->
-                        runOnUiThread(() -> {
-                            isBusy = false;
-                            tvStatus.setText(msg);
-                        }));
+                        runOnUiThread(() -> showFinishStatus(msg)));
             } else if (detectedDashVideoUrl != null && detectedAudioUrl != null) {
                 isBusy = true;
                 tvStatus.setText("Склейка видео + звук (DASH)...");
                 MediaMerger.mergeVideoAndAudio(this, detectedDashVideoUrl, detectedAudioUrl, folderUri, msg ->
-                        runOnUiThread(() -> {
-                            isBusy = false;
-                            tvStatus.setText(msg);
-                        }));
+                        runOnUiThread(() -> showFinishStatus(msg)));
             } else if (detectedDashVideoUrl != null) {
                 isBusy = true;
                 tvStatus.setText("Сохранение видео...");
                 MediaMerger.downloadDirect(this, detectedDashVideoUrl, true, folderUri, msg ->
-                        runOnUiThread(() -> {
-                            isBusy = false;
-                            tvStatus.setText(msg);
-                        }));
+                        runOnUiThread(() -> showFinishStatus(msg)));
             }
         });
 
@@ -188,17 +176,27 @@ public class MainActivity extends AppCompatActivity {
                 stopAudioPreview();
                 isBusy = true;
                 int durationSec = npDuration.getValue();
-                tvStatus.setText("Склейка фото + аудио (" + durationSec + " сек) через FFmpeg...");
-                MediaMerger.mergePhotoAndAudio(this, detectedPhotoUrl, detectedAudioUrl, durationSec, getSavedFolderUri(), msg ->
-                        runOnUiThread(() -> {
-                            isBusy = false;
-                            tvStatus.setText(msg);
-                        }));
+                tvStatus.setText("Склейка фото + аудио (" + durationSec + " сек)...");
+                MediaMerger.mergePhotoAndAudio(
+                        this,
+                        detectedPhotoUrl,
+                        detectedAudioUrl,
+                        detectedAudioStartMs,
+                        durationSec,
+                        getSavedFolderUri(),
+                        msg -> runOnUiThread(() -> showFinishStatus(msg))
+                );
             }
         });
 
         handleShareIntent(getIntent());
         AppUpdater.checkForUpdate(this, false);
+    }
+
+    private void showFinishStatus(String msg) {
+        isBusy = false;
+        tvStatus.setText(msg);
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
     }
 
     @Override
@@ -272,8 +270,13 @@ public class MainActivity extends AppCompatActivity {
                         .build());
                 mp.setDataSource(detectedAudioUrl);
                 mp.setOnPreparedListener(player -> {
+                    if (detectedAudioStartMs > 0 && detectedAudioStartMs < player.getDuration()) {
+                        player.seekTo(detectedAudioStartMs);
+                    }
                     player.start();
-                    runOnUiThread(() -> btnPreviewAudio.setText("⏹ Остановить аудио"));
+                    int startSec = detectedAudioStartMs / 1000;
+                    runOnUiThread(() -> btnPreviewAudio.setText(
+                            startSec > 0 ? "⏹ Стоп (с " + startSec + " сек)" : "⏹ Остановить аудио"));
                 });
                 mp.setOnCompletionListener(player -> runOnUiThread(this::stopAudioPreview));
                 mp.setOnErrorListener((player, what, extra) -> {
@@ -303,7 +306,8 @@ public class MainActivity extends AppCompatActivity {
             }
             mediaPlayer = null;
         }
-        btnPreviewAudio.setText("▶ Прослушать аудио");
+        int startSec = detectedAudioStartMs / 1000;
+        btnPreviewAudio.setText(startSec > 0 ? "▶ Прослушать аудио (с " + startSec + " сек)" : "▶ Прослушать аудио");
     }
 
     private void loadPreviewImage(String url) {
@@ -429,6 +433,15 @@ public class MainActivity extends AppCompatActivity {
                 "function scanText(txt) {" +
                 "  if (!txt) return;" +
                 "  var m;" +
+                "  var startMatch = /\\x22audio_asset_start_time_in_ms\\x22\\s*:\\s*(\\d+)/.exec(txt);" +
+                "  if (startMatch && parseInt(startMatch[1], 10) > 0) {" +
+                "    AndroidBridge.onAudioStartMs(parseInt(startMatch[1], 10));" +
+                "  } else {" +
+                "    var hlMatch = /\\x22highlight_start_times_in_ms\\x22\\s*:\\s*\\[\\s*(\\d+)/.exec(txt);" +
+                "    if (hlMatch && parseInt(hlMatch[1], 10) > 0) {" +
+                "      AndroidBridge.onAudioStartMs(parseInt(hlMatch[1], 10));" +
+                "    }" +
+                "  }" +
                 "  var audioRegs = [" +
                 "    /\\x22progressive_download_url\\x22\\s*:\\s*\\x22(https?:[^\\x22]+)\\x22/g," +
                 "    /\\x22fast_start_progressive_download_url\\x22\\s*:\\s*\\x22(https?:[^\\x22]+)\\x22/g," +
@@ -534,6 +547,18 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public void onAudioStartMs(int ms) {
+            if (ms > 0) {
+                detectedAudioStartMs = ms;
+                runOnUiThread(() -> {
+                    if (mediaPlayer == null) {
+                        btnPreviewAudio.setText("▶ Прослушать аудио (с " + (ms / 1000) + " сек)");
+                    }
+                });
+            }
+        }
+
+        @JavascriptInterface
         public void onAudioFound(String url) {
             if (url != null && url.startsWith("http") && detectedAudioUrl == null) {
                 detectedAudioUrl = stripByteRange(url);
@@ -561,6 +586,7 @@ public class MainActivity extends AppCompatActivity {
         detectedVideoUrl = null;
         detectedDashVideoUrl = null;
         detectedAudioUrl = null;
+        detectedAudioStartMs = 0;
         previewLoadedUrl = null;
         ivPreview.setImageDrawable(null);
         ivPreview.setVisibility(View.GONE);
