@@ -24,7 +24,19 @@ android {
         buildConfig true
     }
 
+    signingConfigs {
+        persistent {
+            storeFile file("release.keystore")
+            storePassword "instasaver123"
+            keyAlias "instasaver"
+            keyPassword "instasaver123"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig signingConfigs.persistent
+        }
         release {
             minifyEnabled false
         }
