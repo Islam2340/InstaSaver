@@ -60,7 +60,6 @@
             android:text="Вход / Web" />
     </LinearLayout>
 
-    <!-- Блок выбора и открытия папки -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -118,64 +117,83 @@
             android:orientation="vertical"
             android:visibility="gone">
 
-            <!-- Предпросмотр фото -->
+            <!-- Предпросмотр фото + полоса прогресса аудио -->
             <ImageView
                 android:id="@+id/ivPreview"
                 android:layout_width="match_parent"
-                android:layout_height="220dp"
+                android:layout_height="210dp"
                 android:scaleType="fitCenter"
+                android:visibility="gone" />
+
+            <ProgressBar
+                android:id="@+id/pbAudioPreview"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:layout_marginTop="4dp"
                 android:layout_marginBottom="8dp"
                 android:visibility="gone" />
 
-            <!-- Предпросмотр аудио -->
+            <!-- Предпросмотр фото + аудио выбранной длительности -->
             <Button
                 android:id="@+id/btnPreviewAudio"
                 style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="8dp"
-                android:text="▶ Прослушать аудио"
+                android:text="▶ Предпросмотр (10 сек)"
                 android:visibility="gone" />
 
-            <Button
-                android:id="@+id/btnDownloadPhoto"
+            <!-- Фото и Видео в одной строке -->
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Скачать фото"
-                android:visibility="gone" />
+                android:orientation="horizontal">
 
-            <Button
-                android:id="@+id/btnDownloadVideo"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="Скачать видео"
-                android:visibility="gone" />
+                <Button
+                    android:id="@+id/btnDownloadPhoto"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_height="wrap_content"
+                    android:text="Скачать фото"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
 
+                <Button
+                    android:id="@+id/btnDownloadVideo"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="Скачать видео"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <!-- Слева кнопка "Скачать фото с аудио", справа барабан секунд -->
             <LinearLayout
                 android:id="@+id/layoutPhotoAudio"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:layout_marginTop="12dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:layout_marginTop="10dp"
                 android:visibility="gone">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Длительность видео с аудио (сек):"
-                    android:textStyle="bold" />
-
-                <NumberPicker
-                    android:id="@+id/npDuration"
-                    android:layout_width="match_parent"
-                    android:layout_height="120dp" />
 
                 <Button
                     android:id="@+id/btnDownloadWithAudio"
-                    android:layout_width="match_parent"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
                     android:layout_height="wrap_content"
-                    android:text="Скачать фото с аудио (MP4)" />
+                    android:minHeight="56dp"
+                    android:text="Скачать фото с аудио (MP4)"
+                    android:textSize="13sp" />
+
+                <NumberPicker
+                    android:id="@+id/npDuration"
+                    android:layout_width="96dp"
+                    android:layout_height="112dp"
+                    android:layout_marginStart="10dp" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>
