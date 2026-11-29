@@ -174,7 +174,8 @@ public class MainActivity extends AppCompatActivity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setUserAgentString("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36");
+        // Десктопный User-Agent: отключает редиректы в intent://applink.instagram.com
+        settings.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
@@ -182,6 +183,16 @@ public class MainActivity extends AppCompatActivity {
         webView.addJavascriptInterface(new MediaJsBridge(), "AndroidBridge");
 
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String url = request.getUrl().toString();
+                // Блокируем intent://, instagram:// и любые не-HTTP схемы
+                if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                    return true;
+                }
+                return false;
+            }
+
             @Nullable
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -231,6 +242,49 @@ public class MainActivity extends AppCompatActivity {
                 "    }" +
                 "  }" +
                 "}" +
+                "function shortcodeToId(code) {" +
+                "  try {" +
+                "    var alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';" +
+                "    var id = BigInt(0);" +
+                "    for (var i = 0; i < code.length; i++) {" +
+                "      var idx = alpha.indexOf(code[i]);" +
+                "      if (idx < 0) return null;" +
+                "      id = id * BigInt(64) + BigInt(idx);" +
+                "    }" +
+                "    return id.toString();" +
+                "  } catch(e) { return null; }" +
+                "}" +
+                "function fetchPostApi() {" +
+                "  var m = location.pathname.match(/\\/(p|reel|reels|tv)\\/([A-Za-z0-9_-]+)/);" +
+                "  if (!m) return;" +
+                "  var code = m[2];" +
+                "  if (window.__lastFetchedCode === code) return;" +
+                "  window.__lastFetchedCode = code;" +
+                "  var mediaId = shortcodeToId(code);" +
+                "  var headers = { 'x-ig-app-id': '936619743392459', 'x-requested-with': 'XMLHttpRequest' };" +
+                "  if (mediaId) {" +
+                "    fetch('/api/v1/media/' + mediaId + '/info/', { credentials: 'include', headers: headers })" +
+                "      .then(function(r) { return r.text(); })" +
+                "      .then(function(txt) {" +
+                "        scanText(txt);" +
+                "        try {" +
+                "          var obj = JSON.parse(txt);" +
+                "          var item = obj && obj.items && obj.items[0];" +
+                "          if (item) {" +
+                "            if (item.image_versions2 && item.image_versions2.candidates && item.image_versions2.candidates[0]) {" +
+                "              AndroidBridge.onPhotoFound(item.image_versions2.candidates[0].url);" +
+                "            }" +
+                "            if (item.video_versions && item.video_versions[0]) {" +
+                "              AndroidBridge.onVideoFound(item.video_versions[0].url);" +
+                "            }" +
+                "          }" +
+                "        } catch(e) {}" +
+                "      }).catch(function(){});" +
+                "  }" +
+                "  fetch('/p/' + code + '/?__a=1&__d=dis', { credentials: 'include', headers: headers })" +
+                "    .then(function(r) { return r.text(); })" +
+                "    .then(scanText).catch(function(){});" +
+                "}" +
                 "if (!window.__instaHooked) {" +
                 "  window.__instaHooked = true;" +
                 "  var origFetch = window.fetch;" +
@@ -248,6 +302,7 @@ public class MainActivity extends AppCompatActivity {
                 "    return origOpen.apply(this, arguments);" +
                 "  };" +
                 "}" +
+                "fetchPostApi();" +
                 "document.querySelectorAll('script').forEach(function(s) { scanText(s.textContent); });" +
                 "document.querySelectorAll('video').forEach(function(v) {" +
                 "  if (v.src && v.src.indexOf('http') === 0) AndroidBridge.onVideoFound(v.src);" +
@@ -263,6 +318,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     public class MediaJsBridge {
+        @JavascriptInterface
+        public void onPhotoFound(String url) {
+            if (url != null && url.startsWith("http")) {
+                detectedPhotoUrl = url;
+                updateUiMediaFound();
+            }
+        }
+
         @JavascriptInterface
         public void onAudioFound(String url) {
             if (url != null && url.startsWith("http") && detectedAudioUrl == null) {
